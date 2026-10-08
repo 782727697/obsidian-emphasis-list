@@ -61,8 +61,9 @@ export default class EmphasisListPlugin extends Plugin {
             VIEW_TYPE_EMPHASIS_LIST
         );
 
-        if (existing.length > 0) {
-            this.app.workspace.revealLeaf(existing[0]);
+        const existingLeaf = existing[0];
+        if (existingLeaf) {
+            this.app.workspace.revealLeaf(existingLeaf);
             return;
         }
 
@@ -102,7 +103,6 @@ export default class EmphasisListPlugin extends Plugin {
 class EmphasisListView extends ItemView {
     private plugin: EmphasisListPlugin;
     private container: HTMLElement;
-    private contentEl: HTMLElement;
 
     constructor(leaf: WorkspaceLeaf, plugin: EmphasisListPlugin) {
         super(leaf);
@@ -110,7 +110,6 @@ class EmphasisListView extends ItemView {
         this.container = this.contentEl.createDiv({
             cls: "emphasis-list",
         });
-        this.contentEl = this.container;
     }
 
     getViewType(): string {
@@ -259,7 +258,7 @@ function extractBold(source: string): EmphasisItem[] {
         let match: RegExpExecArray | null;
 
         while ((match = regex.exec(source)) !== null) {
-            const text = match[1].trim();
+            const text = (match[1] ?? "").trim();
             if (!text) continue;
 
             // 排除 ***text*** 中被第二个规则误识别的情况
@@ -299,7 +298,7 @@ function extractItalic(source: string): EmphasisItem[] {
         let match: RegExpExecArray | null;
 
         while ((match = regex.exec(source)) !== null) {
-            const text = match[1].trim();
+            const text = (match[1] ?? "").trim();
             if (!text) continue;
 
             result.push({
