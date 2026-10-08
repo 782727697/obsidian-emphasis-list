@@ -1,0 +1,9 @@
+{
+  "id": "emphasis-list",
+  "name": "Emphasis List",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "在右侧面板显示当前页面中的加粗和倾斜文本。",
+  "author": "Zero",
+  "isDesktopOnly": false
+}
