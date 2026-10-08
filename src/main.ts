@@ -107,7 +107,6 @@ export default class EmphasisListPlugin extends Plugin {
      * 读取指定文件正文（尽量含未保存的编辑）。
      * - 优先从打开此文件的 Markdown 视图取 getViewData()（实时、含未保存改动）
      * - 否则/失败时回退 vault.read()（从磁盘读，阅读模式也可用）
-     * 附带调试日志，便于确认正文是否读取成功。
      */
     async readSource(file: TFile): Promise<string> {
         // 1) 优先：此文件若有打开的 Markdown 视图，取其 current 内容
@@ -118,30 +117,17 @@ export default class EmphasisListPlugin extends Plugin {
             try {
                 const live = leaf.view.getViewData();
                 if (live) {
-                    console.log(
-                        "[emphasis-list] 读取正文 ← Markdown 视图，长度",
-                        live.length
-                    );
                     return live;
                 }
-            } catch (err) {
-                console.warn(
-                    "[emphasis-list] getViewData 失败，回退 vault.read：",
-                    err
-                );
+            } catch {
+                // 忽略，回退 vault.read
             }
         }
 
         // 2) 回退：从磁盘/vault 读取
         try {
-            const data = await this.app.vault.read(file);
-            console.log(
-                "[emphasis-list] 读取正文 ← vault.read，长度",
-                data.length
-            );
-            return data;
-        } catch (err) {
-            console.error("[emphasis-list] vault.read 失败", err);
+            return await this.app.vault.read(file);
+        } catch {
             return "";
         }
     }
@@ -203,16 +189,7 @@ class EmphasisListView extends ItemView {
             cls: "emphasis-list__content",
         });
 
-        // —— 调试：确认正文是否读取成功 ——
-        console.log("[emphasis-list] 目标文件:", file.path);
-
         const source = await this.plugin.readSource(file);
-        console.log(
-            "[emphasis-list] 源长度:",
-            source.length,
-            "| 前120字:",
-            JSON.stringify(source.slice(0, 120))
-        );
 
         if (!source) {
             content.createDiv({ cls: "emphasis-list__empty" }).setText(
@@ -224,15 +201,6 @@ class EmphasisListView extends ItemView {
         const bold = extractBold(source);
         const italic = extractItalic(source);
         const highlight = extractHighlight(source);
-
-        console.log(
-            "[emphasis-list] 提取数量 ->",
-            JSON.stringify({
-                加粗: bold.length,
-                倾斜: italic.length,
-                高亮: highlight.length,
-            })
-        );
 
         const jump = (from: number, to: number) => {
             const start = offsetToPosition(source, from);
