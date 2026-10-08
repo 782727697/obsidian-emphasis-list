@@ -15,7 +15,7 @@ interface EmphasisItem {
 }
 
 export default class EmphasisListPlugin extends Plugin {
-    private view: EmphasisListView | null = null;
+    private lastMarkdownView: MarkdownView | null = null;
 
     async onload() {
         this.registerView(
@@ -34,7 +34,11 @@ export default class EmphasisListPlugin extends Plugin {
         });
 
         this.registerEvent(
-            this.app.workspace.on("active-leaf-change", () => {
+            this.app.workspace.on("active-leaf-change", (leaf) => {
+                // 记住最近聚焦的 Markdown 笔记，以便焦点切到本面板时仍能定位内容
+                if (leaf?.view instanceof MarkdownView) {
+                    this.lastMarkdownView = leaf.view;
+                }
                 this.refreshView();
             })
         );
@@ -95,8 +99,30 @@ export default class EmphasisListPlugin extends Plugin {
     }
 
     getActiveMarkdownView(): MarkdownView | null {
-        const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-        return view ?? null;
+        // 当前活动视图就是 Markdown 笔记时，直接使用并记忆它
+        const active = this.app.workspace.getActiveViewOfType(MarkdownView);
+        if (active) {
+            this.lastMarkdownView = active;
+            return active;
+        }
+
+        // 活动视图是本面板（或其分支）时，回落到最后聚焦的 Markdown 笔记；
+        // 若该笔记已被关闭，则视为没有 Markdown 页面。
+        if (
+            this.lastMarkdownView &&
+            this.isMarkdownViewOpen(this.lastMarkdownView)
+        ) {
+            return this.lastMarkdownView;
+        }
+
+        this.lastMarkdownView = null;
+        return null;
+    }
+
+    private isMarkdownViewOpen(view: MarkdownView): boolean {
+        return this.app.workspace
+            .getLeavesOfType("markdown")
+            .some((leaf) => leaf.view === view);
     }
 }
 
@@ -157,10 +183,12 @@ class EmphasisListView extends ItemView {
             cls: "emphasis-list__content",
         });
 
-        const source = activeView.editor.getValue();
+        // 用 getViewData() 而非 editor.getValue()：阅读模式下 editor 不可依赖
+        const source = activeView.getViewData();
 
         const bold = extractBold(source);
         const italic = extractItalic(source);
+        const highlight = extractHighlight(source);
 
         content.appendChild(
             createSection(
@@ -176,6 +204,15 @@ class EmphasisListView extends ItemView {
                 content,
                 "倾斜",
                 italic,
+                activeView
+            )
+        );
+
+        content.appendChild(
+            createSection(
+                content,
+                "高亮",
+                highlight,
                 activeView
             )
         );
@@ -220,18 +257,17 @@ function createSection(
             button.textContent = item.text;
 
             button.addEventListener("click", () => {
-                view.editor.setSelection(
-                    offsetToPosition(view.editor.getValue(), item.from),
-                    offsetToPosition(view.editor.getValue(), item.to)
-                );
-                view.editor.scrollIntoView(
-                    {
-                        from: offsetToPosition(view.editor.getValue(), item.from),
-                        to: offsetToPosition(view.editor.getValue(), item.to),
-                    },
-                    true
-                );
-                view.editor.focus();
+                // 用 ephemeral state 定位：源码/阅读模式都生效，
+                // 不依赖 editor（阅读模式下 editor 不可用）。
+                const source = view.getViewData();
+                const start = offsetToPosition(source, item.from);
+                const end = offsetToPosition(source, item.to);
+                view.setEphemeralState({
+                    line: start.line,
+                    start: start.ch,
+                    end: end.ch,
+                    focus: true,
+                });
             });
         }
     }
@@ -292,6 +328,36 @@ function extractItalic(source: string): EmphasisItem[] {
     const patterns = [
         /(?<!\*)\*([^*\n]+?)\*(?!\*)/g,
         /(?<!_)_([^_\n]+?)_(?!_)/g,
+    ];
+
+    for (const regex of patterns) {
+        let match: RegExpExecArray | null;
+
+        while ((match = regex.exec(source)) !== null) {
+            const text = (match[1] ?? "").trim();
+            if (!text) continue;
+
+            result.push({
+                text,
+                from: match.index,
+                to: match.index + match[0].length,
+            });
+        }
+    }
+
+    return sortAndDeduplicate(result);
+}
+
+/**
+ * ==text==
+ *
+ * Obsidian 的高亮语法。
+ */
+function extractHighlight(source: string): EmphasisItem[] {
+    const result: EmphasisItem[] = [];
+
+    const patterns = [
+        /==([^=\n]+?)==/g,
     ];
 
     for (const regex of patterns) {
