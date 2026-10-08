@@ -3,6 +3,7 @@ import {
     MarkdownView,
     Notice,
     Plugin,
+    TFile,
     WorkspaceLeaf,
 } from "obsidian";
 
@@ -15,7 +16,6 @@ interface EmphasisItem {
 }
 
 export default class EmphasisListPlugin extends Plugin {
-    private lastMarkdownView: MarkdownView | null = null;
 
     async onload() {
         this.registerView(
@@ -34,11 +34,7 @@ export default class EmphasisListPlugin extends Plugin {
         });
 
         this.registerEvent(
-            this.app.workspace.on("active-leaf-change", (leaf) => {
-                // 记住最近聚焦的 Markdown 笔记，以便焦点切到本面板时仍能定位内容
-                if (leaf?.view instanceof MarkdownView) {
-                    this.lastMarkdownView = leaf.view;
-                }
+            this.app.workspace.on("active-leaf-change", () => {
                 this.refreshView();
             })
         );
@@ -98,31 +94,56 @@ export default class EmphasisListPlugin extends Plugin {
         }
     }
 
-    getActiveMarkdownView(): MarkdownView | null {
-        // 当前活动视图就是 Markdown 笔记时，直接使用并记忆它
-        const active = this.app.workspace.getActiveViewOfType(MarkdownView);
-        if (active) {
-            this.lastMarkdownView = active;
-            return active;
-        }
-
-        // 活动视图是本面板（或其分支）时，回落到最后聚焦的 Markdown 笔记；
-        // 若该笔记已被关闭，则视为没有 Markdown 页面。
-        if (
-            this.lastMarkdownView &&
-            this.isMarkdownViewOpen(this.lastMarkdownView)
-        ) {
-            return this.lastMarkdownView;
-        }
-
-        this.lastMarkdownView = null;
-        return null;
+    /**
+     * 返回当前应展示的 Markdown 文件。
+     * 用 getActiveFile()：焦点在本面板/侧栏时也会返回最近激活的笔记文件，
+     * 不依赖“活动视图是不是 Markdown”。
+     */
+    getActiveFile(): TFile | null {
+        return this.app.workspace.getActiveFile();
     }
 
-    private isMarkdownViewOpen(view: MarkdownView): boolean {
-        return this.app.workspace
+    /**
+     * 读取指定文件正文（尽量含未保存的编辑）。
+     * - 优先从打开此文件的 Markdown 视图取 getViewData()（实时、含未保存改动）
+     * - 否则/失败时回退 vault.read()（从磁盘读，阅读模式也可用）
+     * 附带调试日志，便于确认正文是否读取成功。
+     */
+    async readSource(file: TFile): Promise<string> {
+        // 1) 优先：此文件若有打开的 Markdown 视图，取其 current 内容
+        const leaf = this.app.workspace
             .getLeavesOfType("markdown")
-            .some((leaf) => leaf.view === view);
+            .find((l) => l.view instanceof MarkdownView && l.view.file === file);
+        if (leaf?.view instanceof MarkdownView) {
+            try {
+                const live = leaf.view.getViewData();
+                if (live) {
+                    console.log(
+                        "[emphasis-list] 读取正文 ← Markdown 视图，长度",
+                        live.length
+                    );
+                    return live;
+                }
+            } catch (err) {
+                console.warn(
+                    "[emphasis-list] getViewData 失败，回退 vault.read：",
+                    err
+                );
+            }
+        }
+
+        // 2) 回退：从磁盘/vault 读取
+        try {
+            const data = await this.app.vault.read(file);
+            console.log(
+                "[emphasis-list] 读取正文 ← vault.read，长度",
+                data.length
+            );
+            return data;
+        } catch (err) {
+            console.error("[emphasis-list] vault.read 失败", err);
+            return "";
+        }
     }
 }
 
@@ -151,7 +172,7 @@ class EmphasisListView extends ItemView {
     }
 
     async onOpen() {
-        this.render();
+        await this.render();
     }
 
     async onClose() {
@@ -159,62 +180,104 @@ class EmphasisListView extends ItemView {
     }
 
     refresh() {
-        this.render();
+        void this.render();
     }
 
-    private render() {
+    private async render() {
         this.container.empty();
 
         const header = this.container.createDiv({
             cls: "emphasis-list__header",
         });
 
-        const activeView = this.plugin.getActiveMarkdownView();
+        const file = this.plugin.getActiveFile();
 
-        if (!activeView) {
+        if (!file) {
             header.setText("当前没有打开 Markdown 页面");
             return;
         }
 
-        const file = activeView.file;
-        header.setText(file ? file.basename : "当前页面");
+        header.setText(file.basename);
 
         const content = this.container.createDiv({
             cls: "emphasis-list__content",
         });
 
-        // 用 getViewData() 而非 editor.getValue()：阅读模式下 editor 不可依赖
-        const source = activeView.getViewData();
+        // —— 调试：确认正文是否读取成功 ——
+        console.log("[emphasis-list] 目标文件:", file.path);
+
+        const source = await this.plugin.readSource(file);
+        console.log(
+            "[emphasis-list] 源长度:",
+            source.length,
+            "| 前120字:",
+            JSON.stringify(source.slice(0, 120))
+        );
+
+        if (!source) {
+            content.createDiv({ cls: "emphasis-list__empty" }).setText(
+                "未能读取到正文内容"
+            );
+            return;
+        }
 
         const bold = extractBold(source);
         const italic = extractItalic(source);
         const highlight = extractHighlight(source);
 
-        content.appendChild(
-            createSection(
-                content,
-                "加粗",
-                bold,
-                activeView
-            )
+        console.log(
+            "[emphasis-list] 提取数量 ->",
+            JSON.stringify({
+                加粗: bold.length,
+                倾斜: italic.length,
+                高亮: highlight.length,
+            })
         );
 
-        content.appendChild(
-            createSection(
-                content,
-                "倾斜",
-                italic,
-                activeView
-            )
-        );
+        const jump = (from: number, to: number) => {
+            const start = offsetToPosition(source, from);
+            const end = offsetToPosition(source, to);
+            const leaf = this.app.workspace
+                .getLeavesOfType("markdown")
+                .find(
+                    (l) =>
+                        l.view instanceof MarkdownView &&
+                        l.view.file === file
+                );
+            if (leaf?.view instanceof MarkdownView) {
+                leaf.view.setEphemeralState({
+                    line: start.line,
+                    start: start.ch,
+                    end: end.ch,
+                    focus: true,
+                });
+            } else {
+                this.app.workspace.openLinkText(
+                    file.path,
+                    file.path,
+                    undefined,
+                    {
+                        state: { file: file.path },
+                        eState: {
+                            line: start.line,
+                            start: start.ch,
+                            end: end.ch,
+                            focus: true,
+                        },
+                        active: true,
+                    }
+                );
+            }
+        };
 
         content.appendChild(
-            createSection(
-                content,
-                "高亮",
-                highlight,
-                activeView
-            )
+            createSection(content, "加粗", bold, jump)
+        );
+        content.appendChild(
+            createSection(content, "倾斜", italic, jump)
+        );
+        content.appendChild(
+            createSection(content, "高亮", highlight, jump)
         );
     }
 }
@@ -223,7 +286,7 @@ function createSection(
     parent: HTMLElement,
     title: string,
     items: EmphasisItem[],
-    view: MarkdownView
+    jump: (from: number, to: number) => void
 ): HTMLElement {
     const details = document.createElement("details");
     details.open = true;
@@ -231,17 +294,17 @@ function createSection(
     const summary = document.createElement("summary");
     summary.textContent = title;
 
-    const count = document.createSpan({
-        cls: "emphasis-list__count",
-    });
+    // 用原生 createElement：document.createSpan/createDiv 会自动挂到 document 根节点，
+    // 但 document 只允许一个子元素（<html>），会抛 HierarchyRequestError。
+    const count = document.createElement("span");
+    count.className = "emphasis-list__count";
     count.textContent = `(${items.length})`;
     summary.appendChild(count);
 
     details.appendChild(summary);
 
-    const itemsEl = document.createDiv({
-        cls: "emphasis-list__items",
-    });
+    const itemsEl = document.createElement("div");
+    itemsEl.className = "emphasis-list__items";
 
     if (items.length === 0) {
         const empty = itemsEl.createDiv({
@@ -257,17 +320,7 @@ function createSection(
             button.textContent = item.text;
 
             button.addEventListener("click", () => {
-                // 用 ephemeral state 定位：源码/阅读模式都生效，
-                // 不依赖 editor（阅读模式下 editor 不可用）。
-                const source = view.getViewData();
-                const start = offsetToPosition(source, item.from);
-                const end = offsetToPosition(source, item.to);
-                view.setEphemeralState({
-                    line: start.line,
-                    start: start.ch,
-                    end: end.ch,
-                    focus: true,
-                });
+                jump(item.from, item.to);
             });
         }
     }
